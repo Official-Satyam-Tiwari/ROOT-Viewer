@@ -1,25 +1,9 @@
 #!/bin/bash
-
-# Check if python3 is installed
-if ! command -v python3 &> /dev/null
-then
-    echo "python3 could not be found. Please install it."
-    exit
-fi
-
-# Create a virtual environment if it doesn't exist
-if [ ! -d "venv" ]; then
-    echo "Creating virtual environment..."
-    python3 -m venv venv
-fi
-
-# Activate virtual environment
+# Convenience launcher: creates a local virtual environment, installs ROOT Viewer into it and starts it.
+set -e
+command -v python3 >/dev/null || { echo "python3 could not be found. Please install it."; exit 1; }
+[ -d venv ] || python3 -m venv venv
 source venv/bin/activate
-
-# Install requirements
-echo "Installing dependencies..."
-pip install -r requirements.txt
-
-# Run the application
-echo "Starting ROOT Viewer..."
-python3 plot_gui.py
+pip install --upgrade pip >/dev/null
+pip install -e .
+exec root-viewer "$@"
