@@ -1,11 +1,17 @@
 name: Publish to PyPI
 
-# Runs when a GitHub release is published. Uses PyPI trusted publishing:
+# Runs when a version tag (v1.2.3) is pushed or a GitHub release is published.
+# Uses PyPI trusted publishing:
 # configure it once at https://pypi.org/manage/account/publishing/ for
 # project "root-viewer", workflow "publish.yml", environment "pypi".
 on:
+  push:
+    tags: ["v*"]
   release:
     types: [published]
+
+concurrency:
+  group: publish-${{ github.ref }}
 
 jobs:
   build:

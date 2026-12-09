@@ -76,7 +76,7 @@ pip install -e ".[test]"
 pytest
 ```
 
-To make a release, create a GitHub release with a tag such as `v0.2.0`. The version is taken from the tag, and the `Publish to PyPI` workflow uploads the package.
+To make a release, push a tag such as `v1.1.0` (`git tag v1.1.0 && git push origin v1.1.0`) or create a GitHub release with that tag. The version is taken from the tag, and the `Publish to PyPI` workflow uploads the package.
 
 ## Citation
 
