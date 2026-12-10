@@ -8,7 +8,7 @@
 
 A small desktop app for taking a quick look at [ROOT](https://root.cern) files: pick a tree and a branch and get a histogram or scatter plot in a few clicks. It reads files with [uproot](https://github.com/scikit-hep/uproot5), so it does not need a ROOT installation.
 
-<img width="2558" height="1386" alt="ROOT Viewer screenshot" src="https://github.com/user-attachments/assets/f2a76e43-7b82-4f3b-b697-06d3da487afc" />
+![ROOT Viewer desktop app showing a 1D energy histogram with a ROOT-style stat box](https://raw.githubusercontent.com/Official-Satyam-Tiwari/ROOT-Viewer/main/docs/screenshot.png)
 
 **Try it in your browser:** [official-satyam-tiwari.github.io/root-viewer](https://official-satyam-tiwari.github.io/root-viewer/) (runs locally with Pyodide; your file is not uploaded).
 
