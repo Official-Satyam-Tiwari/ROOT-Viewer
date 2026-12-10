@@ -16,7 +16,7 @@ A small desktop app for taking a quick look at [ROOT](https://root.cern) files: 
 pip install root-viewer
 ```
 
-Python 3.9 or later is needed. The GUI uses Tkinter, which comes with Python on Windows and macOS; on Linux you may need to install it separately (for example `sudo apt install python3-tk`).
+Python 3.10 or later is needed. The GUI uses Tkinter, which comes with Python on Windows and macOS; on Linux you may need to install it separately (for example `sudo apt install python3-tk`).
 
 To install from source:
 
