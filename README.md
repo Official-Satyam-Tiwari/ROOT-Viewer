@@ -10,6 +10,8 @@ A small desktop app for taking a quick look at [ROOT](https://root.cern) files: 
 
 <img width="2558" height="1386" alt="ROOT Viewer screenshot" src="https://github.com/user-attachments/assets/f2a76e43-7b82-4f3b-b697-06d3da487afc" />
 
+**Try it in your browser:** [official-satyam-tiwari.github.io/root-viewer](https://official-satyam-tiwari.github.io/root-viewer/) (runs locally with Pyodide; your file is not uploaded).
+
 ## Installation
 
 ```bash
