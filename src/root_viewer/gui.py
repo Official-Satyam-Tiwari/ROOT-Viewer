@@ -8,6 +8,7 @@ from tkinter import filedialog
 from typing import Optional
 
 import customtkinter as ctk
+import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.colors import LogNorm
 from matplotlib.figure import Figure
@@ -15,14 +16,19 @@ from matplotlib.figure import Figure
 from . import __version__
 from .core import (
     common_bins,
+    hist_stats,
     histogram_errors,
     list_branches,
+    list_histograms,
     list_trees,
     read_branch,
     read_branches,
+    read_histogram,
+    write_csv,
 )
 
-SELECT_TREE = "Select tree..."
+SELECT_TREE = "Select tree or histogram..."
+HIST_TAG = {1: "   [TH1]", 2: "   [TH2]"}
 MODES = ["1D Hist", "2D Hist", "Scatter", "Overlaid Hist"]
 
 PALETTE = {
@@ -69,6 +75,8 @@ class RootViewer(ctk.CTk):
         self.is_loading = False
         self.params_visible = False
         self.cbar = None
+        self.hists: dict[str, tuple[str, int]] = {}  # dropdown label -> (name, dim)
+        self.last_hist = None  # (counts, edges...) of the shown histogram, for CSV export
 
         self._setup_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -122,7 +130,7 @@ class RootViewer(ctk.CTk):
 
         # Tree
         self.tree_container = ctk.CTkFrame(sidebar, fg_color="transparent")
-        self._section_label(self.tree_container, "Tree").pack(anchor="w", padx=20)
+        self._section_label(self.tree_container, "Tree / Histogram").pack(anchor="w", padx=20)
         self.tree_dropdown = self._combo(self.tree_container, command=self.on_tree_change)
         self.tree_dropdown.pack(pady=(5, 20), padx=20, fill="x")
 
@@ -143,6 +151,11 @@ class RootViewer(ctk.CTk):
 
         self.branch_y_label = self._section_label(oc, "Branch (Y)")
         self.branch_y_dropdown = self._combo(oc)
+
+        self._section_label(oc, "Cut (optional)").pack(anchor="w", padx=20)
+        self.cut_entry = ctk.CTkEntry(oc, font=self._font(15), placeholder_text="(energy > 200) & (nhits == 2)",
+                                      corner_radius=6, border_color=c["border"], height=38)
+        self.cut_entry.pack(pady=(5, 10), padx=20, fill="x")
 
         self.param_toggle_btn = ctk.CTkButton(oc, text="Show Parameters", font=self._font(15, True),
                                               fg_color="transparent", border_width=1, border_color=c["border"],
@@ -172,12 +185,21 @@ class RootViewer(ctk.CTk):
                                         border_color=c["border"], height=35)
         self.event_entry.insert(0, "100000")
 
+        self.lbl_range_x = ctk.CTkLabel(pf, text="X range (empty = auto)", font=self._font(15),
+                                        text_color=c["text_dim"])
+        self.range_x = self._range_row(pf)
+        self.lbl_range_y = ctk.CTkLabel(pf, text="Y range (empty = auto)", font=self._font(15),
+                                        text_color=c["text_dim"])
+        self.range_y = self._range_row(pf)
+
         self.scale_frame = ctk.CTkFrame(pf, fg_color="transparent")
         self.log_x = self._check(self.scale_frame, "Log X")
         self.log_y = self._check(self.scale_frame, "Log Y")
         self.log_z = self._check(self.scale_frame, "Log Z")
         self.show_errors = self._check(self.scale_frame, "Errors")
         self.norm_hist = self._check(self.scale_frame, "Norm")
+        self.show_stats = self._check(self.scale_frame, "Stats")
+        self.show_stats.select()
 
         # Bottom actions (outside the scrollable sidebar so they are always visible)
         bottom = ctk.CTkFrame(self, fg_color=c["sidebar"], corner_radius=0, border_width=1, border_color=c["border"])
@@ -189,6 +211,11 @@ class RootViewer(ctk.CTk):
                                       font=self._font(18, True), fg_color=c["text"], hover_color="#000000",
                                       corner_radius=10, state="disabled")
         self.plot_btn.pack(fill="x", padx=20)
+        self.csv_btn = ctk.CTkButton(bottom, text="Export histogram as CSV", command=self.export_csv, height=32,
+                                     font=self._font(14), fg_color="transparent", border_width=1,
+                                     border_color=c["border"], text_color=c["text_dim"], hover_color=c["bg"],
+                                     state="disabled")
+        self.csv_btn.pack(fill="x", padx=20, pady=(8, 0))
         ctk.CTkLabel(bottom, text="Made by Satyam Tiwari",
                      font=ctk.CTkFont(family="Georgia", size=14, slant="italic"),
                      text_color="#9CA3AF").pack(pady=(8, 12))
@@ -211,6 +238,26 @@ class RootViewer(ctk.CTk):
         self.toolbar.update()
         self.reset_plot_view()
 
+    def _range_row(self, parent):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        entries = []
+        for i, ph in enumerate(("min", "max")):
+            row.grid_columnconfigure(i, weight=1)
+            e = ctk.CTkEntry(row, font=self._font(15), placeholder_text=ph, corner_radius=6,
+                             border_color=self.colors["border"], height=35)
+            e.grid(row=0, column=i, sticky="ew", padx=(0, 8) if i == 0 else 0)
+            entries.append(e)
+        row.entries = entries
+        return row
+
+    @staticmethod
+    def _read_range(row):
+        vals = []
+        for e in row.entries:
+            t = e.get().strip()
+            vals.append(float(t) if t else None)
+        return tuple(vals)
+
     # ------------------------------------------------------------ status
     def set_status(self, message: str, error: bool = False):
         color = self.colors["error"] if error else self.colors["text_dim"]
@@ -218,8 +265,10 @@ class RootViewer(ctk.CTk):
 
     def set_loading(self, loading: bool, message: Optional[str] = None):
         self.is_loading = loading
-        can_plot = not loading and bool(self.branches)
-        self.after(0, lambda: self.plot_btn.configure(state="normal" if can_plot else "disabled"))
+        def update_buttons():
+            can_plot = not loading and bool(self.branches) and self.tree_dropdown.get() not in self.hists
+            self.plot_btn.configure(state="normal" if can_plot else "disabled")
+        self.after(0, update_buttons)
         self.after(0, lambda: self.file_btn.configure(state="disabled" if loading else "normal"))
         if message is not None:
             self.set_status(message)
@@ -246,28 +295,31 @@ class RootViewer(ctk.CTk):
             self.set_loading(True, "Reading ROOT structure...")
             try:
                 trees = list_trees(path)
+                hists = list_histograms(path)
             except Exception as exc:
                 self.set_loading(False)
                 self.set_status(f"Could not read file: {exc}", error=True)
                 return
-            self.after(0, lambda: self._show_trees(trees))
-            self.set_loading(False, "Select a tree" if trees else None)
-            if not trees:
-                self.set_status("No TTrees found in this file", error=True)
+            self.after(0, lambda: self._show_trees(trees, hists))
+            self.set_loading(False, "Select a tree or histogram" if trees or hists else None)
+            if not trees and not hists:
+                self.set_status("No trees or histograms found in this file", error=True)
 
         self._run_bg(_load)
 
-    def _show_trees(self, trees):
+    def _show_trees(self, trees, hists=()):
         self.options_container.pack_forget()
         self.reset_plot_view()
-        if not trees:
+        self.hists = {name + HIST_TAG[dim]: (name, dim) for name, dim in hists}
+        items = list(trees) + list(self.hists)
+        if not items:
             self.tree_container.pack_forget()
             return
-        self.tree_dropdown.configure(values=[SELECT_TREE] + trees)
+        self.tree_dropdown.configure(values=[SELECT_TREE] + items)
         self.tree_container.pack(fill="x", pady=(0, 10), after=self.file_label)
-        if len(trees) == 1:
-            self.tree_dropdown.set(trees[0])
-            self.on_tree_change(trees[0])
+        if len(items) == 1:
+            self.tree_dropdown.set(items[0])
+            self.on_tree_change(items[0])
         else:
             self.tree_dropdown.set(SELECT_TREE)
 
@@ -277,6 +329,10 @@ class RootViewer(ctk.CTk):
         if tree_name == SELECT_TREE:
             self.options_container.pack_forget()
             self.set_loading(False)
+            return
+        if tree_name in self.hists:
+            self.options_container.pack_forget()
+            self._load_stored(*self.hists[tree_name])
             return
         path = self.file_path
 
@@ -346,13 +402,18 @@ class RootViewer(ctk.CTk):
         if mode in ("1D Hist", "Overlaid Hist"):
             show(self.lbl_bins_x, self.bins_x_slider, self.lbl_line_width, self.line_width_slider)
             self._set_color_choices(list(COLORS), "Blue")
+            show(self.lbl_range_x, self.range_x)
             checks += [self.show_errors, self.norm_hist]
+            if mode == "1D Hist":
+                checks.append(self.show_stats)
         elif mode == "2D Hist":
-            show(self.lbl_bins_x, self.bins_x_slider, self.lbl_bins_y, self.bins_y_slider)
+            show(self.lbl_bins_x, self.bins_x_slider, self.lbl_bins_y, self.bins_y_slider,
+                 self.lbl_range_x, self.range_x, self.lbl_range_y, self.range_y)
             self._set_color_choices(CMAPS, "viridis")
-            checks += [self.log_z]
+            checks += [self.log_z, self.show_stats]
         else:
-            show(self.lbl_size, self.size_slider, self.lbl_marker, self.marker_dropdown)
+            show(self.lbl_size, self.size_slider, self.lbl_marker, self.marker_dropdown,
+                 self.lbl_range_x, self.range_x, self.lbl_range_y, self.range_y)
             self._set_color_choices(list(COLORS), "Blue")
         show(self.lbl_alpha, self.alpha_slider)
         if mode != "Overlaid Hist":
@@ -380,6 +441,11 @@ class RootViewer(ctk.CTk):
         except ValueError:
             self.set_status("Entry limit must be a whole number", error=True)
             return None
+        try:
+            range_x, range_y = self._read_range(self.range_x), self._read_range(self.range_y)
+        except ValueError:
+            self.set_status("Range min/max must be numbers", error=True)
+            return None
         mode = self.plot_type.get()
         bx, by = self.branch_dropdown.get(), self.branch_y_dropdown.get()
         if bx not in self.branches or (mode != "1D Hist" and by not in self.branches):
@@ -394,6 +460,8 @@ class RootViewer(ctk.CTk):
             "color": self.color_dropdown.get(), "num": num,
             "norm": bool(self.norm_hist.get()), "errors": bool(self.show_errors.get()),
             "log_x": bool(self.log_x.get()), "log_y": bool(self.log_y.get()), "log_z": bool(self.log_z.get()),
+            "cut": self.cut_entry.get().strip(), "range_x": range_x, "range_y": range_y,
+            "stats": bool(self.show_stats.get()),
         }
 
     def start_plot_thread(self):
@@ -407,12 +475,12 @@ class RootViewer(ctk.CTk):
         self.set_loading(True, "Reading data...")
         try:
             if p["mode"] == "1D Hist":
-                data = (read_branch(p["path"], p["tree"], p["branch_x"], p["num"]),)
+                data = (read_branch(p["path"], p["tree"], p["branch_x"], p["num"], p["cut"]),)
             elif p["mode"] == "Overlaid Hist":
-                data = (read_branch(p["path"], p["tree"], p["branch_x"], p["num"]),
-                        read_branch(p["path"], p["tree"], p["branch_y"], p["num"]))
+                data = (read_branch(p["path"], p["tree"], p["branch_x"], p["num"], p["cut"]),
+                        read_branch(p["path"], p["tree"], p["branch_y"], p["num"], p["cut"]))
             else:
-                data = read_branches(p["path"], p["tree"], p["branch_x"], p["branch_y"], p["num"])
+                data = read_branches(p["path"], p["tree"], p["branch_x"], p["branch_y"], p["num"], p["cut"])
         except Exception as exc:
             self.set_loading(False)
             self.set_status(f"Could not read data: {exc}", error=True)
@@ -422,6 +490,7 @@ class RootViewer(ctk.CTk):
     def _render(self, p, data):
         try:
             self._clear()
+            self.last_hist = None
             renderer = {
                 "1D Hist": self._render_1d, "Overlaid Hist": self._render_overlaid,
                 "2D Hist": self._render_2d, "Scatter": self._render_scatter,
@@ -429,15 +498,17 @@ class RootViewer(ctk.CTk):
             n = renderer(p, *data)
             self._style_plot()
             self.canvas.draw_idle()
-            self.set_loading(False, f"Plotted {n:,} values")
+            self.set_loading(False, f"Plotted {n:,} values" + (f" passing cut: {p['cut']}" if p["cut"] else ""))
+            self.csv_btn.configure(state="normal" if self.last_hist else "disabled")
         except Exception as exc:
             self.reset_plot_view()
             self.set_loading(False)
             self.set_status(f"Plot failed: {exc}", error=True)
 
     def _render_1d(self, p, data):
-        edges = common_bins([data], p["bins_x"], log=p["log_x"])
+        edges = common_bins([data], p["bins_x"], log=p["log_x"], lo=p["range_x"][0], hi=p["range_x"][1])
         h = histogram_errors(data, edges, density=p["norm"])
+        self.last_hist = (h.counts, h.edges)
         color = COLORS.get(p["color"], p["color"])
         self.ax.stairs(h.counts, h.edges, fill=True, color=color, alpha=p["alpha"])
         if p["line_width"] > 0:
@@ -447,10 +518,13 @@ class RootViewer(ctk.CTk):
                              capsize=2, elinewidth=1)
         self._labels(p["branch_x"], "Density" if p["norm"] else "Entries", f"Distribution of {p['branch_x']}")
         self._scales(p)
+        self.ax.set_xlim(edges[0], edges[-1])
+        if p["stats"]:
+            self._stat_box(p["branch_x"], hist_stats(data, edges))
         return data.size
 
     def _render_overlaid(self, p, dx, dy):
-        edges = common_bins([dx, dy], p["bins_x"], log=p["log_x"])
+        edges = common_bins([dx, dy], p["bins_x"], log=p["log_x"], lo=p["range_x"][0], hi=p["range_x"][1])
         for d, name, c in ((dx, p["branch_x"], COLORS["Blue"]), (dy, p["branch_y"], COLORS["Red"])):
             h = histogram_errors(d, edges, density=p["norm"])
             self.ax.stairs(h.counts, h.edges, color=c, linewidth=p["line_width"] + 1, alpha=p["alpha"],
@@ -463,24 +537,112 @@ class RootViewer(ctk.CTk):
         return dx.size + dy.size
 
     def _render_2d(self, p, x, y):
-        ex = common_bins([x], p["bins_x"], log=p["log_x"])
-        ey = common_bins([y], p["bins_y"], log=p["log_y"])
-        norm = LogNorm() if p["log_z"] else None
-        h = self.ax.hist2d(x, y, bins=[ex, ey], cmap=p["color"], alpha=p["alpha"], norm=norm,
-                           cmin=1 if p["log_z"] else None)
-        self.cbar = self.fig.colorbar(h[3], ax=self.ax)
-        self.cbar.outline.set_visible(False)
+        ex = common_bins([x], p["bins_x"], log=p["log_x"], lo=p["range_x"][0], hi=p["range_x"][1])
+        ey = common_bins([y], p["bins_y"], log=p["log_y"], lo=p["range_y"][0], hi=p["range_y"][1])
+        counts = np.histogram2d(x, y, bins=[ex, ey])[0]
+        self._draw_2d(counts, ex, ey, p["color"], p["alpha"], p["log_z"])
+        self.last_hist = (counts, ex, ey)
         self._labels(p["branch_x"], p["branch_y"], f"{p['branch_y']} vs {p['branch_x']}")
         self._scales(p)
+        if p["stats"]:
+            inside = (x >= ex[0]) & (x <= ex[-1]) & (y >= ey[0]) & (y <= ey[-1])
+            self._stat_box(f"{p['branch_y']} vs {p['branch_x']}", {
+                "Entries": int(x.size),
+                "Mean x": float(x[inside].mean()) if inside.any() else float("nan"),
+                "Mean y": float(y[inside].mean()) if inside.any() else float("nan"),
+                "Std Dev x": float(x[inside].std()) if inside.any() else float("nan"),
+                "Std Dev y": float(y[inside].std()) if inside.any() else float("nan"),
+            })
         return x.size
 
+    def _draw_2d(self, counts, ex, ey, cmap, alpha, log_z):
+        """Draw a 2D histogram (colz style: empty bins left blank) with a colorbar."""
+        shown = np.ma.masked_less_equal(counts.T, 0)
+        norm = LogNorm() if log_z and shown.count() else None
+        mesh = self.ax.pcolormesh(ex, ey, shown, cmap=cmap, alpha=alpha, norm=norm)
+        self.cbar = self.fig.colorbar(mesh, ax=self.ax)
+        self.cbar.outline.set_visible(False)
+        self.cbar.set_label("Entries", fontsize=12)
+
     def _render_scatter(self, p, x, y):
+        lo_x, hi_x = p["range_x"]
+        lo_y, hi_y = p["range_y"]
+        keep = np.ones(x.size, bool)
+        for arr, lo, hi in ((x, lo_x, hi_x), (y, lo_y, hi_y)):
+            if lo is not None:
+                keep &= arr >= lo
+            if hi is not None:
+                keep &= arr <= hi
+        x, y = x[keep], y[keep]
         color = COLORS.get(p["color"], p["color"])
         self.ax.scatter(x, y, s=p["size"], alpha=p["alpha"], c=color, marker=p["marker"],
                         edgecolors="none", rasterized=x.size > 50_000)
         self._labels(p["branch_x"], p["branch_y"], f"{p['branch_y']} vs {p['branch_x']}")
         self._scales(p)
         return x.size
+
+    # ---------------------------------------------------- stored histograms
+    def _load_stored(self, name, dim):
+        path = self.file_path
+
+        def _load():
+            self.set_loading(True, f"Reading histogram {name}...")
+            try:
+                arrays, stats = read_histogram(path, name)
+            except Exception as exc:
+                self.set_loading(False)
+                self.set_status(f"Could not read histogram: {exc}", error=True)
+                return
+            self.after(0, lambda: self._render_stored(name, dim, arrays, stats))
+
+        self._run_bg(_load)
+
+    def _render_stored(self, name, dim, arrays, stats):
+        try:
+            self._clear()
+            if dim == 1:
+                counts, edges = arrays
+                self.ax.stairs(counts, edges, fill=True, color=COLORS["Blue"], alpha=0.8)
+                self.ax.stairs(counts, edges, color="black", linewidth=1)
+                self.ax.set_xlim(edges[0], edges[-1])
+                self._labels("x", "Entries", name)
+            else:
+                self._draw_2d(*arrays, "viridis", 1.0, False)
+                self._labels("x", "y", name)
+            self._stat_box(name.split("/")[-1], stats)
+            self.last_hist = arrays
+            self._style_plot()
+            self.canvas.draw_idle()
+            self.set_loading(False, f"Stored {'TH1' if dim == 1 else 'TH2'} {name}")
+            self.csv_btn.configure(state="normal")
+        except Exception as exc:
+            self.reset_plot_view()
+            self.set_loading(False)
+            self.set_status(f"Plot failed: {exc}", error=True)
+
+    def _stat_box(self, title, stats):
+        """ROOT-style statistics box in the top-right corner."""
+        def fmt(v):
+            if isinstance(v, (int, np.integer)):
+                return f"{v:,}"
+            return "-" if v != v else f"{v:.4g}"
+
+        lines = [title] + [f"{k:<10}{fmt(v):>12}" for k, v in stats.items()]
+        self.ax.text(0.98, 0.97, "\n".join(lines), transform=self.ax.transAxes, ha="right", va="top",
+                     family="monospace", fontsize=10, zorder=5,
+                     bbox=dict(boxstyle="square", facecolor="white", edgecolor=self.colors["text_dim"]))
+
+    def export_csv(self):
+        if not self.last_hist:
+            return
+        out = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not out:
+            return
+        try:
+            write_csv(out, *self.last_hist)
+            self.set_status(f"Saved {os.path.basename(out)}")
+        except Exception as exc:
+            self.set_status(f"Could not save CSV: {exc}", error=True)
 
     # ------------------------------------------------------------- helpers
     def _labels(self, xlabel, ylabel, title):

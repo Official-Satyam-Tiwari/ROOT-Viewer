@@ -105,3 +105,55 @@ def test_cli_list(root_file, capsys):
 
 def test_cli_list_bad_file(tmp_path, capsys):
     assert main(["--list", str(tmp_path / "missing.root")]) == 1
+
+
+# ---- cuts, ranges, stored histograms, stats, CSV
+from root_viewer.core import hist_stats, list_histograms, read_histogram, write_csv  # noqa: E402
+
+
+@pytest.fixture
+def hist_file(tmp_path):
+    path = tmp_path / "hists.root"
+    rng = np.random.default_rng(2)
+    with uproot.recreate(path) as f:
+        f["h1"] = np.histogram(rng.normal(0, 1, 500), bins=20, range=(-5, 5))
+        f["dir/h2"] = np.histogram2d(rng.normal(0, 1, 300), rng.normal(0, 1, 300), bins=10)
+    return path
+
+
+def test_cut_on_other_branch(root_file):
+    t = read_branch(root_file, "Singles", "time", cut="(nhits == 2) & (energy > 50)")
+    assert 0 < t.size < 1000
+    x, e = read_branches(root_file, "sub/Hits", "x", "edep", cut="edep > 1.5")
+    np.testing.assert_array_equal(e, [2.0, 3.0])
+    np.testing.assert_array_equal(x, [0.2, 0.3])
+
+
+def test_bad_cut_gives_clear_error(root_file):
+    with pytest.raises(BranchError):
+        read_branch(root_file, "Singles", "time", cut="nosuchbranch > 1")
+    with pytest.raises(BranchError):
+        read_branch(root_file, "Singles", "time", cut="energy >")
+
+
+def test_fixed_range_bins():
+    e = common_bins([np.array([1.0, 5.0])], 4, lo=0, hi=8)
+    np.testing.assert_allclose(e, [0, 2, 4, 6, 8])
+    e = common_bins([np.array([1.0, 50.0])], 2, log=True, lo=1)
+    assert e[0] == pytest.approx(1) and e[-1] == pytest.approx(50)
+
+
+def test_stored_histograms(hist_file):
+    assert list_histograms(hist_file) == [("h1", 1), ("dir/h2", 2)]
+    (counts, edges), stats = read_histogram(hist_file, "h1")
+    assert counts.sum() == pytest.approx(500) and stats["Entries"] == 500
+    (c2, xe, ye), _ = read_histogram(hist_file, "dir/h2")
+    assert c2.shape == (10, 10)
+
+
+def test_hist_stats_and_csv(tmp_path):
+    s = hist_stats(np.array([-1.0, 0.5, 1.5, 9.0]), np.array([0.0, 1.0, 2.0]))
+    assert (s["Underflow"], s["Overflow"], s["Mean"]) == (1, 1, pytest.approx(1.0))
+    out = tmp_path / "h.csv"
+    write_csv(out, np.array([1, 2]), np.array([0.0, 1.0, 2.0]))
+    assert out.read_text().splitlines() == ["low,high,count", "0,1,1", "1,2,2"]

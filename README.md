@@ -37,10 +37,10 @@ python -m root_viewer         # same as root-viewer
 
 In the window:
 
-1. **Load ROOT File** and choose a tree (trees in sub-directories are listed as `dir/tree`).
-2. Choose a plot type and the branch(es).
-3. Optionally open **Show Parameters** to set bins, colors, opacity, log axes, error bars and normalization.
-4. **Generate Plot**. The Matplotlib toolbar below the plot can zoom, pan and save the figure.
+1. **Load ROOT File** and choose a tree or a stored histogram (items in sub-directories are listed as `dir/name`; histograms are marked `[TH1]` / `[TH2]` and are drawn as soon as you pick them).
+2. Choose a plot type and the branch(es), and optionally type a **cut** such as `(energy > 200) & (nhits == 2)`.
+3. Optionally open **Show Parameters** to set bins, axis ranges, colors, opacity, log axes, error bars, normalization and the stat box.
+4. **Generate Plot**. The Matplotlib toolbar below the plot can zoom, pan and save the figure; **Export histogram as CSV** saves the bin contents.
 
 ### Plot types
 
@@ -55,6 +55,8 @@ In the window:
 
 - Only numeric branches are offered. Variable-length (jagged) branches are flattened, so every element of every entry is plotted; for 2D plots the two branches must have the same length per entry.
 - NaN and infinite values are skipped. With a log axis, bins are spaced logarithmically over the positive values.
+- Cuts are Python expressions on branch names, combined with `&`, `|` and `~`; `np`, `abs`, `sqrt`, `log` and `exp` can be used. The cut is applied per entry (or per element for variable-length branches).
+- The stat box shows entries, mean and standard deviation (inside the plotted range), and under/overflow, like ROOT.
 - The **Entry limit** (default 100 000) reads only the first N entries for speed. Leave it empty or set it to 0 to read the whole tree.
 - Error bars are √N per bin; with normalization they are scaled the same way as the counts.
 
